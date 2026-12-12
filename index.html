@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BGT Duplicate Hunter</title>
+<style>
+:root{--bg:#0c1a12;--panel:#12261a;--line:#24402f;--text:#e6efe8;--mute:#8fa898;--accent:#c9a227;--green:#2f8f4e;--red:#c0483f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 "Trebuchet MS",Verdana,sans-serif}
+header{padding:18px 20px;border-bottom:3px solid var(--accent);background:var(--panel);display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+h1{margin:0;font:700 22px/1.2 Georgia,serif;letter-spacing:.5px}
+h1 small{display:block;font:13px Verdana,sans-serif;color:var(--mute);letter-spacing:0}
+main{max-width:1000px;margin:0 auto;padding:18px}
+button,select{font:inherit;border-radius:6px;border:1px solid var(--line);background:#1a3626;color:var(--text);padding:8px 14px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.go{background:var(--green);border-color:var(--green);font-weight:700}
+button.danger{background:var(--red);border-color:var(--red);font-weight:700}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+.stats{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 16px;min-width:130px}
+.stat b{display:block;font-size:20px;color:var(--accent)}
+.status{color:var(--mute);min-height:22px;margin-bottom:10px}
+.group{background:var(--panel);border:1px solid var(--line);border-radius:8px;margin-bottom:12px;overflow:hidden}
+.ghead{padding:9px 14px;background:#183222;display:flex;justify-content:space-between;gap:10px;font-weight:700;flex-wrap:wrap}
+.ghead span{color:var(--mute);font-weight:400}
+.row{display:grid;grid-template-columns:28px 1fr auto;gap:10px;padding:9px 14px;border-top:1px solid var(--line);align-items:center}
+.row.del{background:rgba(192,72,63,.12)}
+.row a{color:var(--text);text-decoration:none;font-weight:600;word-break:break-all}
+.row a:hover{color:var(--accent)}
+.meta{color:var(--mute);font-size:13px}
+.tag{font-size:12px;padding:2px 8px;border-radius:10px;white-space:nowrap}
+.tag.keep{background:rgba(47,143,78,.25);color:#7fd69a}
+.tag.trash{background:rgba(192,72,63,.25);color:#f0a29b}
+.tag.ro{background:#333;color:#bbb}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--red)}
+.empty{padding:40px 20px;text-align:center;color:var(--mute);border:1px dashed var(--line);border-radius:8px}
+.warn{background:#2a2410;border:1px solid var(--accent);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:14px}
+.hist{margin-top:26px}.hist h2{font:700 18px Georgia,serif;margin:0 0 10px}.hrow{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:9px 14px;border-top:1px solid var(--line)}.hrow:first-child{border-top:0}.hrow.back{opacity:.55}
+.hide{display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>BGT Duplicate Hunter<small>Scans your Google Drive, finds exact duplicates, moves extras to Trash</small></h1>
+  <div><span id="who" class="meta"></span> <button id="btnIn" class="go">Sign in with Google</button><button id="btnOut" class="hide">Sign out</button></div>
+</header>
+<main>
+  <div class="warn">Duplicates are matched by file content (MD5 checksum), not by name. Files go to Drive Trash, so you can restore them for 30 days. Google Docs, Sheets and Slides have no checksum and are skipped.</div>
+  <div class="bar">
+    <button id="btnScan" class="go" disabled>Scan Drive</button>
+    <label class="meta">Keep the <select id="strategy" disabled>
+      <option value="oldest">oldest copy</option>
+      <option value="newest">newest copy</option>
+      <option value="clean">cleanest name (no "Copy of" or "(1)")</option>
+    </select></label>
+    <button id="btnCsv" disabled>Export list (CSV)</button>
+    <button id="btnTrash" class="danger" disabled>Trash selected</button>
+  </div>
+  <div class="stats">
+    <div class="stat"><b id="sFiles">0</b>files scanned</div>
+    <div class="stat"><b id="sGroups">0</b>duplicate sets</div>
+    <div class="stat"><b id="sSel">0</b>selected to trash</div>
+    <div class="stat"><b id="sSave">0 B</b>space recovered</div>
+  </div>
+  <div id="status" class="status" role="status">Sign in to begin.</div>
+  <div id="results"><div class="empty">No scan yet.</div></div>
+  <section class="hist"><h2>Trash history</h2><div id="history" class="group"><div class="empty">Sign in to see what you have trashed. You can restore files from here.</div></div></section>
+</main>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+/* ===== 1. PASTE YOUR FIREBASE CONFIG HERE ===== */
+const firebaseConfig = {
+  apiKey: "YOUR_API_KEY",
+  authDomain: "YOUR_PROJECT.firebaseapp.com",
+  projectId: "YOUR_PROJECT_ID",
+  appId: "YOUR_APP_ID"
+};
+/* ============================================== */
+
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const db = firebase.firestore();
+const $ = id => document.getElementById(id);
+let token = null, uid = null, groups = [], total = 0, parentNames = {};
+
+const API = "https://www.googleapis.com/drive/v3/files";
+const fmt = n => { if (!n) return "0 B"; const u = ["B","KB","MB","GB","TB"]; const i = Math.min(Math.floor(Math.log(n)/Math.log(1024)),4); return (n/Math.pow(1024,i)).toFixed(i?1:0)+" "+u[i]; };
+const setStatus = t => $("status").textContent = t;
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+/* ---------- Sign in ---------- */
+$("btnIn").onclick = async () => {
+  try {
+    const p = new firebase.auth.GoogleAuthProvider();
+    p.addScope("https://www.googleapis.com/auth/drive");
+    const r = await auth.signInWithPopup(p);
+    token = r.credential.accessToken; uid = r.user.uid;
+    $("who").textContent = r.user.email;
+    $("btnIn").classList.add("hide"); $("btnOut").classList.remove("hide");
+    $("btnScan").disabled = false; $("strategy").disabled = false;
+    setStatus("Signed in. Click Scan Drive."); loadPrefs(); loadHistory();
+  } catch (e) { setStatus("Sign-in failed: " + e.message); }
+};
+$("btnOut").onclick = async () => { await auth.signOut(); location.reload(); };
+
+/* ---------- Drive helper ---------- */
+async function drive(url, opts) {
+  const r = await fetch(url, Object.assign({ headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" } }, opts));
+  if (r.status === 401) throw new Error("Session expired. Sign out, sign in again, then retry.");
+  if (!r.ok) throw new Error("Drive error " + r.status + ": " + (await r.text()).slice(0, 200));
+  return r.json();
+}
+
+/* ---------- Scan ---------- */
+$("btnScan").onclick = async () => {
+  $("btnScan").disabled = true; $("btnTrash").disabled = true; $("btnCsv").disabled = true;
+  groups = []; total = 0; render();
+  try {
+    const byHash = {}; let page = null;
+    const q = encodeURIComponent("trashed=false and mimeType != 'application/vnd.google-apps.folder'");
+    const fields = encodeURIComponent("nextPageToken,files(id,name,size,md5Checksum,modifiedTime,createdTime,parents,ownedByMe,webViewLink)");
+    do {
+      const d = await drive(`${API}?q=${q}&fields=${fields}&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true` + (page ? "&pageToken=" + page : ""));
+      for (const f of d.files) {
+        total++;
+        if (!f.md5Checksum || !+f.size) continue;
+        (byHash[f.md5Checksum] = byHash[f.md5Checksum] || []).push(f);
+      }
+      page = d.nextPageToken;
+      setStatus("Scanned " + total.toLocaleString() + " files...");
+    } while (page);
+
+    groups = Object.entries(byHash).filter(([, v]) => v.length > 1)
+      .map(([md5, files]) => ({ md5, size: +files[0].size, files }))
+      .sort((a, b) => b.size * (b.files.length - 1) - a.size * (a.files.length - 1));
+
+    await loadParents();
+    applyStrategy();
+    setStatus(groups.length ? "Scan complete. Review the red rows, uncheck anything you want to keep, then click Trash selected." : "Scan complete. No duplicates found.");
+  } catch (e) { setStatus(e.message); }
+  $("btnScan").disabled = false;
+  $("btnCsv").disabled = !groups.length;
+};
+
+async function loadParents() {
+  const ids = [...new Set(groups.flatMap(g => g.files.flatMap(f => f.parents || [])))].filter(id => !(id in parentNames));
+  let i = 0;
+  const worker = async () => {
+    while (i < ids.length) {
+      const id = ids[i++];
+      setStatus("Reading folder names (" + i + "/" + ids.length + ")...");
+      try { parentNames[id] = (await drive(`${API}/${id}?fields=name&supportsAllDrives=true`)).name; }
+      catch { parentNames[id] = "(unknown folder)"; }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+}
+
+/* ---------- Which copy to keep ---------- */
+const looksCopy = n => /(^copy of |\(\d+\)|[ _-]copy)/i.test(n);
+function applyStrategy() {
+  const s = $("strategy").value;
+  for (const g of groups) {
+    g.files.sort((a, b) => {
+      if (a.ownedByMe !== b.ownedByMe) return a.ownedByMe ? 1 : -1; // read-only files can't be trashed, so keep them first
+      if (s === "clean" && looksCopy(a.name) !== looksCopy(b.name)) return looksCopy(a.name) ? 1 : -1;
+      const ta = new Date(a.createdTime), tb = new Date(b.createdTime);
+      return s === "newest" ? tb - ta : ta - tb;
+    });
+    g.files.forEach((f, i) => f.del = i > 0 && !!f.ownedByMe);
+  }
+  render();
+}
+$("strategy").onchange = () => { applyStrategy(); if (uid) userDoc().collection("settings").doc("prefs").set({ strategy: $("strategy").value }).catch(() => {}); };
+
+/* ---------- Render ---------- */
+function render() {
+  $("sFiles").textContent = total.toLocaleString();
+  $("sGroups").textContent = groups.length.toLocaleString();
+  let sel = 0, bytes = 0;
+  groups.forEach(g => g.files.forEach(f => { if (f.del) { sel++; bytes += +f.size; } }));
+  $("sSel").textContent = sel.toLocaleString();
+  $("sSave").textContent = fmt(bytes);
+  $("btnTrash").disabled = !sel;
+  if (!groups.length) { $("results").innerHTML = '<div class="empty">' + (total ? "No duplicates found." : "No scan yet.") + "</div>"; return; }
+  $("results").innerHTML = groups.map((g, gi) => `
+    <section class="group">
+      <div class="ghead"><div>${esc(g.files[0].name)}</div><span>${g.files.length} copies · ${fmt(g.size)} each · frees ${fmt(g.size * g.files.filter(f => f.del).length)}</span></div>
+      ${g.files.map((f, fi) => `
+      <div class="row ${f.del ? "del" : ""}">
+        <input type="checkbox" aria-label="Trash ${esc(f.name)}" data-g="${gi}" data-f="${fi}" ${f.del ? "checked" : ""} ${f.ownedByMe ? "" : "disabled"}>
+        <div><a href="${esc(f.webViewLink || "#")}" target="_blank" rel="noopener">${esc(f.name)}</a>
+          <div class="meta">${esc((f.parents || []).map(p => parentNames[p] || "?").join(", ") || "My Drive")} · modified ${new Date(f.modifiedTime).toLocaleDateString()}</div></div>
+        <span class="tag ${f.ownedByMe ? (f.del ? "trash" : "keep") : "ro"}">${f.ownedByMe ? (f.del ? "Trash" : "Keep") : "Not yours"}</span>
+      </div>`).join("")}
+    </section>`).join("");
+}
+$("results").onchange = e => {
+  const c = e.target; if (c.type !== "checkbox") return;
+  const g = groups[c.dataset.g], f = g.files[c.dataset.f];
+  f.del = c.checked;
+  if (g.files.every(x => x.del)) { f.del = false; setStatus("Every set must keep at least one copy."); }
+  render();
+};
+
+/* ---------- Trash ---------- */
+$("btnTrash").onclick = async () => {
+  const list = groups.flatMap(g => g.files.filter(f => f.del));
+  if (!list.length) return;
+  if (!confirm("Move " + list.length + " files to Drive Trash?\nYou can restore them from Trash for 30 days.")) return;
+  $("btnTrash").disabled = true; $("btnScan").disabled = true;
+  let done = 0, fail = 0, i = 0;
+  const worker = async () => {
+    while (i < list.length) {
+      const f = list[i++];
+      try { await drive(`${API}/${f.id}?supportsAllDrives=true`, { method: "PATCH", body: JSON.stringify({ trashed: true }) }); f.gone = true; done++; }
+      catch (e) { fail++; }
+      setStatus("Trashed " + done + " of " + list.length + (fail ? " (" + fail + " failed)" : "") + "...");
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  await logTrashed(list.filter(f => f.gone));
+  groups.forEach(g => g.files = g.files.filter(f => !f.gone));
+  groups = groups.filter(g => g.files.length > 1);
+  render();
+  setStatus("Done. " + done + " files moved to Trash." + (fail ? " " + fail + " failed (check permissions, then rescan)." : ""));
+  $("btnScan").disabled = false; $("btnCsv").disabled = !groups.length;
+};
+
+/* ---------- Firebase: saved settings + trash history ---------- */
+const userDoc = () => db.collection("users").doc(uid);
+async function loadPrefs() {
+  try { const d = await userDoc().collection("settings").doc("prefs").get(); if (d.exists && d.data().strategy) $("strategy").value = d.data().strategy; } catch (e) {}
+}
+async function logTrashed(files) {
+  try {
+    for (let i = 0; i < files.length; i += 400) {
+      const b = db.batch();
+      files.slice(i, i + 400).forEach(f => b.set(userDoc().collection("trashLog").doc(f.id), { name: f.name, size: +f.size, md5: f.md5Checksum, link: f.webViewLink || "", trashedAt: firebase.firestore.FieldValue.serverTimestamp(), restored: false }));
+      await b.commit();
+    }
+  } catch (e) { setStatus("Files were trashed, but the history could not be saved: " + e.message); }
+  loadHistory();
+}
+async function loadHistory() {
+  const el = $("history");
+  try {
+    const s = await userDoc().collection("trashLog").orderBy("trashedAt", "desc").limit(50).get();
+    if (s.empty) { el.innerHTML = '<div class="empty">Nothing trashed yet.</div>'; return; }
+    el.innerHTML = s.docs.map(d => { const x = d.data(); return `<div class="hrow ${x.restored ? "back" : ""}"><div>${esc(x.name)}<div class="meta">${fmt(x.size)} · ${x.trashedAt ? x.trashedAt.toDate().toLocaleString() : "just now"}</div></div>${x.restored ? '<span class="tag keep">Restored</span>' : `<button data-restore="${d.id}">Restore</button>`}</div>`; }).join("");
+  } catch (e) { el.innerHTML = '<div class="empty">History unavailable: ' + esc(e.message) + "</div>"; }
+}
+$("history").onclick = async e => {
+  const id = e.target.dataset && e.target.dataset.restore; if (!id) return;
+  e.target.disabled = true;
+  try {
+    await drive(`${API}/${id}?supportsAllDrives=true`, { method: "PATCH", body: JSON.stringify({ trashed: false }) });
+    await userDoc().collection("trashLog").doc(id).update({ restored: true });
+    setStatus("File restored to Drive. Rescan to refresh the list.");
+  } catch (err) { setStatus(err.message); }
+  loadHistory();
+};
+
+/* ---------- CSV ---------- */
+$("btnCsv").onclick = () => {
+  const q = v => '"' + String(v).replace(/"/g, '""') + '"';
+  const rows = [["Set", "Name", "Folder", "Size (bytes)", "Modified", "Action", "Link"]];
+  groups.forEach((g, i) => g.files.forEach(f => rows.push([i + 1, f.name, (f.parents || []).map(p => parentNames[p] || "?").join("; "), f.size, f.modifiedTime, f.del ? "Trash" : "Keep", f.webViewLink || ""])));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(q).join(",")).join("\n")], { type: "text/csv" }));
+  a.download = "duplicates.csv"; a.click();
+};
+</script>
+</body>
+</html>
